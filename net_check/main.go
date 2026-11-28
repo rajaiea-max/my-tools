@@ -29,6 +29,7 @@ var (
 	user32   = syscall.NewLazyDLL("user32.dll")
 	gdi32    = syscall.NewLazyDLL("gdi32.dll")
 	kernel32 = syscall.NewLazyDLL("kernel32.dll")
+	shell32  = syscall.NewLazyDLL("shell32.dll")
 	iphlpapi = syscall.NewLazyDLL("iphlpapi.dll")
 	shcore   = syscall.NewLazyDLL("shcore.dll")
 
@@ -64,15 +65,21 @@ var (
 	procGetSystemMetrics     = user32.NewProc("GetSystemMetrics")
 	procSetForegroundWindow  = user32.NewProc("SetForegroundWindow")
 	procDrawTextW            = user32.NewProc("DrawTextW")
+	procCreateIconIndirect   = user32.NewProc("CreateIconIndirect")
+	procDestroyIcon          = user32.NewProc("DestroyIcon")
+	procRegisterWindowMsgW   = user32.NewProc("RegisterWindowMessageW")
 
 	procCreateCompatibleDC = gdi32.NewProc("CreateCompatibleDC")
 	procDeleteDC           = gdi32.NewProc("DeleteDC")
 	procCreateDIBSection   = gdi32.NewProc("CreateDIBSection")
+	procCreateBitmap       = gdi32.NewProc("CreateBitmap")
 	procSelectObject       = gdi32.NewProc("SelectObject")
 	procDeleteObject       = gdi32.NewProc("DeleteObject")
 	procCreateFontW        = gdi32.NewProc("CreateFontW")
 	procSetTextColor       = gdi32.NewProc("SetTextColor")
 	procSetBkMode          = gdi32.NewProc("SetBkMode")
+
+	procShellNotifyIconW = shell32.NewProc("Shell_NotifyIconW")
 
 	procGetModuleHandleW      = kernel32.NewProc("GetModuleHandleW")
 	procGetConsoleWindow      = kernel32.NewProc("GetConsoleWindow")
@@ -94,6 +101,7 @@ const (
 	WS_EX_TOOLWINDOW = 0x00000080
 	WS_EX_LAYERED    = 0x00080000
 
+	SW_HIDE = 0
 	SW_SHOW = 5
 
 	HWND_TOPMOST   = ^uintptr(0) // -1
@@ -103,14 +111,26 @@ const (
 	SWP_NOMOVE     = 0x0002
 	SWP_NOACTIVATE = 0x0010
 
+	WM_NULL          = 0x0000
 	WM_DESTROY       = 0x0002
 	WM_LBUTTONDOWN   = 0x0201
+	WM_LBUTTONUP     = 0x0202
+	WM_LBUTTONDBLCLK = 0x0203
 	WM_RBUTTONUP     = 0x0205
 	WM_MOUSEMOVE     = 0x0200
 	WM_MOUSELEAVE    = 0x02A3
 	WM_NCLBUTTONDOWN = 0x00A1
 	WM_SETCURSOR     = 0x0020
 	WM_APP_PING      = 0x8001
+	WM_APP_TRAY      = 0x8002
+
+	NIM_ADD    = 0x00000000
+	NIM_MODIFY = 0x00000001
+	NIM_DELETE = 0x00000002
+	NIF_MESSAGE = 0x00000001
+	NIF_ICON    = 0x00000002
+	NIF_TIP     = 0x00000004
+	TRAY_UID    = 1
 
 	HTCAPTION = 2
 
@@ -131,7 +151,9 @@ const (
 	ANTIALIASED_QUALITY = 4
 	FW_NORMAL           = 400
 	FW_SEMIBOLD         = 600
+	FW_BOLD             = 700
 	DT_LEFT             = 0x00000000
+	DT_CENTER           = 0x00000001
 	DT_SINGLELINE       = 0x00000020
 	DT_VCENTER          = 0x00000004
 	DT_NOPREFIX         = 0x00000800
@@ -151,6 +173,7 @@ const (
 	CMD_SNAP_BR    = 1006
 	CMD_EXIT       = 1007
 	CMD_RELOAD_ENV = 1008
+	CMD_TOGGLE_VIS = 1009
 
 	SM_XVIRTUALSCREEN  = 76
 	SM_YVIRTUALSCREEN  = 77
@@ -227,6 +250,32 @@ type TRACKMOUSEEVENT struct {
 	HoverTime uint32
 }
 
+type ICONINFO struct {
+	FIcon    int32
+	XHotspot uint32
+	YHotspot uint32
+	HbmMask  uintptr
+	HbmColor uintptr
+}
+
+type NOTIFYICONDATAW struct {
+	CbSize           uint32
+	Hwnd             uintptr
+	UID              uint32
+	UFlags           uint32
+	UCallbackMessage uint32
+	HIcon            uintptr
+	SzTip            [128]uint16
+	DwState          uint32
+	DwStateMask      uint32
+	SzInfo           [256]uint16
+	UVersion         uint32
+	SzInfoTitle      [64]uint16
+	DwInfoFlags      uint32
+	GuidItem         [16]byte
+	HBalloonIcon     uintptr
+}
+
 // ---------------------------------------------------------------------------
 // Widget Layout & State
 // ---------------------------------------------------------------------------
@@ -237,12 +286,13 @@ const (
 	defaultPingTimeoutOnline   = 2000
 	defaultPingTimeoutOffline  = 900
 	shadowPad                  = 10
-	pillW                      = 230
+	pillW                      = 256
 	pillH                      = 54
 	winW                       = pillW + shadowPad*2
 	winH                       = pillH + shadowPad*2
 	pillRadius                 = 16.0
 	screenMargin               = 16
+	trayIconSize               = 32
 )
 
 const (
@@ -258,6 +308,7 @@ type Config struct {
 	PingTimeoutOnlineMs    int
 	PingTimeoutOfflineMs   int
 	AlwaysOnTop            bool
+	Minimized              bool
 	HasPos                 bool
 	PosX                   int32
 	PosY                   int32
@@ -331,6 +382,10 @@ func loadConfig(path string) (Config, bool) {
 			if b, err := strconv.ParseBool(strings.ToLower(val)); err == nil {
 				cfg.AlwaysOnTop = b
 			}
+		case "MINIMIZED":
+			if b, err := strconv.ParseBool(strings.ToLower(val)); err == nil {
+				cfg.Minimized = b
+			}
 		case "POS_X":
 			if n, err := strconv.Atoi(val); err == nil {
 				cfg.PosX = int32(n)
@@ -356,6 +411,7 @@ func saveConfig(path string, cfg Config) {
 	fmt.Fprintf(&b, "PING_TIMEOUT_ONLINE_MS=%d\n", cfg.PingTimeoutOnlineMs)
 	fmt.Fprintf(&b, "PING_TIMEOUT_OFFLINE_MS=%d\n", cfg.PingTimeoutOfflineMs)
 	fmt.Fprintf(&b, "ALWAYS_ON_TOP=%t\n", cfg.AlwaysOnTop)
+	fmt.Fprintf(&b, "MINIMIZED=%t\n", cfg.Minimized)
 	if cfg.HasPos {
 		fmt.Fprintf(&b, "POS_X=%d\n", cfg.PosX)
 		fmt.Fprintf(&b, "POS_Y=%d\n", cfg.PosY)
@@ -375,25 +431,33 @@ func (r RectF) Contains(x, y float64) bool {
 }
 
 var (
+	minBtn   = RectF{float64(shadowPad + pillW - 92), float64(shadowPad + 12), float64(shadowPad + pillW - 66), float64(shadowPad + 42)}
 	pinBtn   = RectF{float64(shadowPad + pillW - 64), float64(shadowPad + 12), float64(shadowPad + pillW - 36), float64(shadowPad + 42)}
 	closeBtn = RectF{float64(shadowPad + pillW - 34), float64(shadowPad + 12), float64(shadowPad + pillW - 10), float64(shadowPad + 42)}
 )
 
 type App struct {
-	hwnd        uintptr
-	cfgMu       sync.RWMutex
-	cfg         Config
-	envPath     string
-	alwaysOnTop bool
-	status      int
-	rttMs       int
-	hoverPin    bool
-	hoverClose  bool
-	tracking    bool
-	fontTitle   uintptr
-	fontSub     uintptr
-	pingNowCh   chan struct{}
-	stopCh      chan struct{}
+	hwnd           uintptr
+	cfgMu          sync.RWMutex
+	cfg            Config
+	envPath        string
+	alwaysOnTop    bool
+	minimized      bool
+	status         int
+	rttMs          int
+	hoverMin       bool
+	hoverPin       bool
+	hoverClose     bool
+	tracking       bool
+	fontTitle      uintptr
+	fontSub        uintptr
+	fontTrayBig    uintptr
+	fontTraySmall  uintptr
+	trayIcon       uintptr
+	trayAdded      bool
+	taskbarCreated uint32
+	pingNowCh      chan struct{}
+	stopCh         chan struct{}
 }
 
 func (a *App) getConfig() Config {
@@ -411,6 +475,7 @@ func (a *App) persistCurrentState() {
 	}
 	a.cfgMu.Lock()
 	a.cfg.AlwaysOnTop = a.alwaysOnTop
+	a.cfg.Minimized = a.minimized
 	if hasRect {
 		a.cfg.HasPos = true
 		a.cfg.PosX = r.Left
@@ -685,10 +750,19 @@ func (a *App) render() {
 	dotCX := float64(shadowPad + 24)
 	dotCY := float64(shadowPad + pillH/2)
 
+	minCX := (minBtn.X1 + minBtn.X2) / 2.0
+	minCY := (minBtn.Y1 + minBtn.Y2) / 2.0
 	pinCX := (pinBtn.X1 + pinBtn.X2) / 2.0
 	pinCY := (pinBtn.Y1 + pinBtn.Y2) / 2.0
 	closeCX := (closeBtn.X1 + closeBtn.X2) / 2.0
 	closeCY := (closeBtn.Y1 + closeBtn.Y2) / 2.0
+
+	minBg := rgba{}
+	minFg := hexColor(0x64748B, 1.0)
+	if a.hoverMin {
+		minBg = hexColor(0x262D40, 0.95)
+		minFg = hexColor(0xF1F5F9, 1.0)
+	}
 
 	pinBg := rgba{}
 	pinFg := hexColor(0x64748B, 1.0)
@@ -745,7 +819,20 @@ func (a *App) render() {
 				}
 			}
 
-			// 4. Pin button circle + vector pushpin icon
+			// 4. Minimize-to-tray button circle + vector dash icon
+			dMinCircle := math.Hypot(px-minCX, py-minCY)
+			if minBg.a > 0 && dMinCircle < 13.0 {
+				blendOver(pixels, idx, minBg, clamp01(12.0-dMinCircle))
+			}
+			if dMinCircle < 10.0 {
+				dDash := sdSegment(px, py, minCX-4.2, minCY+1.0, minCX+4.2, minCY+1.0)
+				cov := clamp01(1.1 - dDash)
+				if cov > 0 {
+					blendOver(pixels, idx, minFg, cov)
+				}
+			}
+
+			// 5. Pin button circle + vector pushpin icon
 			dPinCircle := math.Hypot(px-pinCX, py-pinCY)
 			if pinBg.a > 0 && dPinCircle < 14.0 {
 				blendOver(pixels, idx, pinBg, clamp01(13.0-dPinCircle))
@@ -788,7 +875,7 @@ func (a *App) render() {
 		RECT{
 			Left:   shadowPad + 44,
 			Top:    shadowPad + 8,
-			Right:  shadowPad + pillW - 68,
+			Right:  shadowPad + pillW - 96,
 			Bottom: shadowPad + 29,
 		},
 		hexColor(0xF1F5F9, 1.0),
@@ -798,7 +885,7 @@ func (a *App) render() {
 		RECT{
 			Left:   shadowPad + 44,
 			Top:    shadowPad + 27,
-			Right:  shadowPad + pillW - 68,
+			Right:  shadowPad + pillW - 96,
 			Bottom: shadowPad + 46,
 		},
 		hexColor(0x8B95A8, 1.0),
@@ -824,6 +911,261 @@ func (a *App) render() {
 		uintptr(unsafe.Pointer(&blend)),
 		ULW_ALPHA,
 	)
+}
+
+// ---------------------------------------------------------------------------
+// Dynamic System Tray Icon (32x32 ARGB HICON)
+// ---------------------------------------------------------------------------
+func drawTextMaskCentered(dst []byte, w, h int, font uintptr, text string, rect RECT, col rgba) {
+	screenDC, _, _ := procGetDC.Call(0)
+	defer procReleaseDC.Call(0, screenDC)
+
+	memDC, _, _ := procCreateCompatibleDC.Call(screenDC)
+	defer procDeleteDC.Call(memDC)
+
+	hbmp, mask := createDIB(memDC, w, h)
+	if hbmp == 0 {
+		return
+	}
+	defer procDeleteObject.Call(hbmp)
+
+	oldBmp, _, _ := procSelectObject.Call(memDC, hbmp)
+	defer procSelectObject.Call(memDC, oldBmp)
+
+	oldFont, _, _ := procSelectObject.Call(memDC, font)
+	defer procSelectObject.Call(memDC, oldFont)
+
+	procSetBkMode.Call(memDC, TRANSPARENT)
+	procSetTextColor.Call(memDC, 0x00FFFFFF)
+
+	u16, _ := syscall.UTF16FromString(text)
+	procDrawTextW.Call(
+		memDC,
+		uintptr(unsafe.Pointer(&u16[0])),
+		uintptr(len(u16)-1),
+		uintptr(unsafe.Pointer(&rect)),
+		DT_CENTER|DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX,
+	)
+
+	for y := 0; y < h; y++ {
+		row := y * w * 4
+		for x := 0; x < w; x++ {
+			idx := row + x*4
+			lum := float64(mask[idx+1]) / 255.0
+			if lum > 0.01 {
+				blendOver(dst, idx, col, lum)
+			}
+		}
+	}
+}
+
+func (a *App) buildTrayIcon() uintptr {
+	const sz = trayIconSize
+	screenDC, _, _ := procGetDC.Call(0)
+	defer procReleaseDC.Call(0, screenDC)
+
+	memDC, _, _ := procCreateCompatibleDC.Call(screenDC)
+	defer procDeleteDC.Call(memDC)
+
+	hbmColor, pixels := createDIB(memDC, sz, sz)
+	if hbmColor == 0 {
+		return 0
+	}
+	defer procDeleteObject.Call(hbmColor)
+
+	hbmMask, _, _ := procCreateBitmap.Call(sz, sz, 1, 1, 0)
+	if hbmMask == 0 {
+		return 0
+	}
+	defer procDeleteObject.Call(hbmMask)
+
+	cx := float64(sz) / 2.0
+	cy := float64(sz) / 2.0
+	half := float64(sz)/2.0 - 1.0
+	const rad = 7.0
+
+	switch a.status {
+	case stateOffline:
+		// Solid vibrant red rounded badge with crisp white X
+		redBg := hexColor(0xEF4444, 1.0)
+		redBorder := hexColor(0xFCA5A5, 0.55)
+		white := hexColor(0xFFFFFF, 1.0)
+		for y := 0; y < sz; y++ {
+			py := float64(y) + 0.5
+			row := y * sz * 4
+			for x := 0; x < sz; x++ {
+				px := float64(x) + 0.5
+				idx := row + x*4
+				d := sdRoundedRect(px, py, cx, cy, half, half, rad)
+				if d < 1.0 {
+					cov := clamp01(0.5 - d)
+					blendOver(pixels, idx, redBg, cov)
+					bDist := math.Abs(d + 0.8)
+					if bDist < 1.0 {
+						blendOver(pixels, idx, redBorder, clamp01(1.0-bDist)*cov)
+					}
+				}
+				d1 := sdSegment(px, py, cx-6.5, cy-6.5, cx+6.5, cy+6.5)
+				d2 := sdSegment(px, py, cx+6.5, cy-6.5, cx-6.5, cy+6.5)
+				if xCov := clamp01(2.2 - math.Min(d1, d2)); xCov > 0 {
+					blendOver(pixels, idx, white, xCov)
+				}
+			}
+		}
+
+	case stateOnline:
+		// Dark rounded badge with green/amber/orange border + bold ping ms digits
+		bg := hexColor(0x12161F, 1.0)
+		accent := hexColor(0x22C55E, 1.0)
+		if a.rttMs >= 250 {
+			accent = hexColor(0xF97316, 1.0)
+		} else if a.rttMs >= 100 {
+			accent = hexColor(0xF59E0B, 1.0)
+		}
+		for y := 0; y < sz; y++ {
+			py := float64(y) + 0.5
+			row := y * sz * 4
+			for x := 0; x < sz; x++ {
+				px := float64(x) + 0.5
+				idx := row + x*4
+				d := sdRoundedRect(px, py, cx, cy, half, half, rad)
+				if d < 1.0 {
+					cov := clamp01(0.5 - d)
+					blendOver(pixels, idx, bg, cov)
+					// 2px crisp colored border
+					if d > -2.4 {
+						bCov := clamp01((d + 2.4) * 1.2)
+						blendOver(pixels, idx, accent, bCov*cov)
+					}
+				}
+			}
+		}
+
+		label := fmt.Sprintf("%d", a.rttMs)
+		font := a.fontTrayBig
+		if a.rttMs >= 1000 {
+			label = "999"
+			font = a.fontTraySmall
+		} else if a.rttMs >= 100 {
+			font = a.fontTraySmall
+		}
+		drawTextMaskCentered(
+			pixels, sz, sz, font, label,
+			RECT{Left: 0, Top: 0, Right: sz, Bottom: sz},
+			hexColor(0xFFFFFF, 1.0),
+		)
+
+	default:
+		// Checking: amber badge with 3 white dots
+		bg := hexColor(0xF59E0B, 1.0)
+		white := hexColor(0xFFFFFF, 1.0)
+		for y := 0; y < sz; y++ {
+			py := float64(y) + 0.5
+			row := y * sz * 4
+			for x := 0; x < sz; x++ {
+				px := float64(x) + 0.5
+				idx := row + x*4
+				d := sdRoundedRect(px, py, cx, cy, half, half, rad)
+				if d < 1.0 {
+					blendOver(pixels, idx, bg, clamp01(0.5-d))
+				}
+				for _, dx := range []float64{-6.5, 0, 6.5} {
+					dd := math.Hypot(px-(cx+dx), py-cy)
+					if dd < 2.6 {
+						blendOver(pixels, idx, white, clamp01(2.2-dd))
+					}
+				}
+			}
+		}
+	}
+
+	ii := ICONINFO{
+		FIcon:    1,
+		HbmMask:  hbmMask,
+		HbmColor: hbmColor,
+	}
+	hicon, _, _ := procCreateIconIndirect.Call(uintptr(unsafe.Pointer(&ii)))
+	return hicon
+}
+
+func (a *App) trayTooltip() string {
+	host := a.getConfig().TargetHost
+	switch a.status {
+	case stateOnline:
+		return fmt.Sprintf("NetCheck: Online (%d ms) — %s", a.rttMs, host)
+	case stateOffline:
+		return fmt.Sprintf("NetCheck: Offline — %s", host)
+	default:
+		return fmt.Sprintf("NetCheck: Checking %s...", host)
+	}
+}
+
+func (a *App) updateTrayIcon(forceAdd bool) {
+	newIcon := a.buildTrayIcon()
+	if newIcon == 0 {
+		return
+	}
+
+	var nid NOTIFYICONDATAW
+	nid.CbSize = uint32(unsafe.Sizeof(nid))
+	nid.Hwnd = a.hwnd
+	nid.UID = TRAY_UID
+	nid.UFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP
+	nid.UCallbackMessage = WM_APP_TRAY
+	nid.HIcon = newIcon
+
+	tipU16, _ := syscall.UTF16FromString(a.trayTooltip())
+	copy(nid.SzTip[:len(nid.SzTip)-1], tipU16)
+
+	action := uintptr(NIM_MODIFY)
+	if !a.trayAdded || forceAdd {
+		action = NIM_ADD
+	}
+	ret, _, _ := procShellNotifyIconW.Call(action, uintptr(unsafe.Pointer(&nid)))
+	if ret != 0 {
+		a.trayAdded = true
+	}
+
+	if a.trayIcon != 0 {
+		procDestroyIcon.Call(a.trayIcon)
+	}
+	a.trayIcon = newIcon
+}
+
+func (a *App) removeTrayIcon() {
+	if a.trayAdded {
+		var nid NOTIFYICONDATAW
+		nid.CbSize = uint32(unsafe.Sizeof(nid))
+		nid.Hwnd = a.hwnd
+		nid.UID = TRAY_UID
+		procShellNotifyIconW.Call(NIM_DELETE, uintptr(unsafe.Pointer(&nid)))
+		a.trayAdded = false
+	}
+	if a.trayIcon != 0 {
+		procDestroyIcon.Call(a.trayIcon)
+		a.trayIcon = 0
+	}
+}
+
+func (a *App) setMinimized(min bool) {
+	a.minimized = min
+	if min {
+		procShowWindow.Call(a.hwnd, SW_HIDE)
+	} else {
+		a.render()
+		procShowWindow.Call(a.hwnd, SW_SHOW)
+		zOrder := HWND_NOTOPMOST
+		if a.alwaysOnTop {
+			zOrder = HWND_TOPMOST
+		}
+		procSetWindowPos.Call(a.hwnd, zOrder, 0, 0, 0, 0, SWP_NOMOVE|SWP_NOSIZE)
+		procSetForegroundWindow.Call(a.hwnd)
+	}
+	a.persistCurrentState()
+}
+
+func (a *App) toggleMinimized() {
+	a.setMinimized(!a.minimized)
 }
 
 // ---------------------------------------------------------------------------
@@ -929,6 +1271,12 @@ func (a *App) showContextMenu() {
 		procAppendMenuW.Call(hMenu, flags, id, uintptr(unsafe.Pointer(p)))
 	}
 
+	visLabel := "Minimize to Tray"
+	if a.minimized {
+		visLabel = "Show Widget"
+	}
+	addItem(MF_STRING, CMD_TOGGLE_VIS, visLabel)
+
 	topFlag := uintptr(MF_STRING | MF_UNCHECKED)
 	if a.alwaysOnTop {
 		topFlag = MF_STRING | MF_CHECKED
@@ -957,8 +1305,11 @@ func (a *App) showContextMenu() {
 		a.hwnd,
 		0,
 	)
+	procPostMessageW.Call(a.hwnd, WM_NULL, 0, 0)
 
 	switch cmd {
+	case CMD_TOGGLE_VIS:
+		a.toggleMinimized()
 	case CMD_TOPMOST:
 		a.alwaysOnTop = !a.alwaysOnTop
 		a.applyTopmost()
@@ -986,6 +1337,11 @@ func (a *App) showContextMenu() {
 // Window Procedure
 // ---------------------------------------------------------------------------
 func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
+	if app != nil && app.taskbarCreated != 0 && msg == app.taskbarCreated {
+		app.updateTrayIcon(true)
+		return 0
+	}
+
 	switch msg {
 	case WM_APP_PING:
 		if wParam == 1 {
@@ -995,7 +1351,19 @@ func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			app.status = stateOffline
 			app.rttMs = 0
 		}
-		app.render()
+		if !app.minimized {
+			app.render()
+		}
+		app.updateTrayIcon(false)
+		return 0
+
+	case WM_APP_TRAY:
+		switch uint32(lParam) {
+		case WM_LBUTTONUP, WM_LBUTTONDBLCLK:
+			app.toggleMinimized()
+		case WM_RBUTTONUP:
+			app.showContextMenu()
+		}
 		return 0
 
 	case WM_MOUSEMOVE:
@@ -1010,9 +1378,11 @@ func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			procTrackMouseEvent.Call(uintptr(unsafe.Pointer(&tme)))
 			app.tracking = true
 		}
+		inMin := minBtn.Contains(x, y)
 		inPin := pinBtn.Contains(x, y)
 		inClose := closeBtn.Contains(x, y)
-		if inPin != app.hoverPin || inClose != app.hoverClose {
+		if inMin != app.hoverMin || inPin != app.hoverPin || inClose != app.hoverClose {
+			app.hoverMin = inMin
 			app.hoverPin = inPin
 			app.hoverClose = inClose
 			app.render()
@@ -1021,7 +1391,7 @@ func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 
 	case WM_SETCURSOR:
 		cursorID := uintptr(IDC_ARROW)
-		if app.hoverPin || app.hoverClose {
+		if app.hoverMin || app.hoverPin || app.hoverClose {
 			cursorID = IDC_HAND
 		}
 		hCur, _, _ := procLoadCursorW.Call(0, cursorID)
@@ -1030,7 +1400,8 @@ func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 
 	case WM_MOUSELEAVE:
 		app.tracking = false
-		if app.hoverPin || app.hoverClose {
+		if app.hoverMin || app.hoverPin || app.hoverClose {
+			app.hoverMin = false
 			app.hoverPin = false
 			app.hoverClose = false
 			app.render()
@@ -1040,6 +1411,10 @@ func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	case WM_LBUTTONDOWN:
 		x := float64(int16(lParam & 0xFFFF))
 		y := float64(int16((lParam >> 16) & 0xFFFF))
+		if minBtn.Contains(x, y) {
+			app.setMinimized(true)
+			return 0
+		}
 		if pinBtn.Contains(x, y) {
 			app.alwaysOnTop = !app.alwaysOnTop
 			app.applyTopmost()
@@ -1061,6 +1436,7 @@ func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 
 	case WM_DESTROY:
 		app.persistCurrentState()
+		app.removeTrayIcon()
 		select {
 		case <-app.stopCh:
 		default:
@@ -1168,18 +1544,27 @@ func main() {
 	envFile := getEnvFilePath()
 	cfg, existed := loadConfig(envFile)
 
+	tbMsgName, _ := syscall.UTF16PtrFromString("TaskbarCreated")
+	tbMsg, _, _ := procRegisterWindowMsgW.Call(uintptr(unsafe.Pointer(tbMsgName)))
+
 	app = &App{
-		cfg:         cfg,
-		envPath:     envFile,
-		alwaysOnTop: cfg.AlwaysOnTop,
-		status:      stateChecking,
-		fontTitle:   makeFont("Segoe UI", -15, FW_SEMIBOLD),
-		fontSub:     makeFont("Segoe UI", -12, FW_NORMAL),
-		pingNowCh:   make(chan struct{}, 1),
-		stopCh:      make(chan struct{}),
+		cfg:            cfg,
+		envPath:        envFile,
+		alwaysOnTop:    cfg.AlwaysOnTop,
+		minimized:      cfg.Minimized,
+		status:         stateChecking,
+		fontTitle:      makeFont("Segoe UI", -15, FW_SEMIBOLD),
+		fontSub:        makeFont("Segoe UI", -12, FW_NORMAL),
+		fontTrayBig:    makeFont("Segoe UI", -21, FW_BOLD),
+		fontTraySmall:  makeFont("Segoe UI", -15, FW_BOLD),
+		taskbarCreated: uint32(tbMsg),
+		pingNowCh:      make(chan struct{}, 1),
+		stopCh:         make(chan struct{}),
 	}
 	defer procDeleteObject.Call(app.fontTitle)
 	defer procDeleteObject.Call(app.fontSub)
+	defer procDeleteObject.Call(app.fontTrayBig)
+	defer procDeleteObject.Call(app.fontTraySmall)
 
 	hInst, _, _ := procGetModuleHandleW.Call(0)
 	className, _ := syscall.UTF16PtrFromString("NetCheckGoWidgetClass")
@@ -1199,11 +1584,15 @@ func main() {
 	if app.alwaysOnTop {
 		exStyle |= WS_EX_TOPMOST
 	}
+	style := uintptr(WS_POPUP)
+	if !app.minimized {
+		style |= WS_VISIBLE
+	}
 	hwnd, _, _ := procCreateWindowExW.Call(
 		exStyle,
 		uintptr(unsafe.Pointer(className)),
 		uintptr(unsafe.Pointer(winTitle)),
-		WS_POPUP|WS_VISIBLE,
+		style,
 		0, 0, winW, winH,
 		0, 0, hInst, 0,
 	)
@@ -1221,7 +1610,10 @@ func main() {
 		app.snapToCorner("br")
 	}
 	app.render()
-	procShowWindow.Call(hwnd, SW_SHOW)
+	if !app.minimized {
+		procShowWindow.Call(hwnd, SW_SHOW)
+	}
+	app.updateTrayIcon(true)
 
 	go app.pingLoop()
 
