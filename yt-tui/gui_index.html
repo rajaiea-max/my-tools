@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>YT Downloader</title>
+<style>
+  :root{
+    --bg:#0f1115; --panel:#171a21; --panel2:#1d212a; --line:#2a2f3a;
+    --text:#e8eaef; --muted:#8b93a3; --accent:#e11d48; --accent2:#f43f5e;
+    --ok:#10b981; --warn:#f59e0b; --err:#ef4444; --info:#38bdf8;
+    --r:12px;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%}
+  body{background:var(--bg);color:var(--text);font:14px/1.5 "Segoe UI",Tahoma,"Noto Sans Arabic",system-ui,sans-serif;display:flex;flex-direction:column}
+  button,input,select{font:inherit;color:inherit}
+  button{cursor:pointer;border:0;border-radius:9px;padding:8px 14px;background:var(--panel2);border:1px solid var(--line);transition:background .15s,border-color .15s,opacity .15s}
+  button:hover{border-color:#3a4150;background:#232834}
+  button:disabled{opacity:.45;cursor:default}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+  button.primary:hover{background:var(--accent2)}
+  button.ghost{background:transparent;border-color:transparent;color:var(--muted)}
+  button.ghost:hover{color:var(--text);background:var(--panel2)}
+  button.icon{padding:6px 9px;line-height:1}
+  input[type=text],select{background:var(--bg);border:1px solid var(--line);border-radius:9px;padding:9px 12px;outline:none;width:100%}
+  input[type=text]:focus,select:focus{border-color:var(--info)}
+  .ltr{direction:ltr;text-align:left}
+
+  header{display:flex;align-items:center;gap:12px;padding:12px 20px;border-bottom:1px solid var(--line);background:var(--panel)}
+  .logo{width:34px;height:24px;border-radius:7px;background:var(--accent);display:grid;place-items:center}
+  .logo:after{content:"";border-style:solid;border-width:6px 0 6px 10px;border-color:transparent transparent transparent #fff;margin-left:2px}
+  header h1{font-size:16px;margin:0;font-weight:700}
+  .spacer{flex:1}
+  .pill{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);border:1px solid var(--line);border-radius:99px;padding:3px 10px}
+  .dot{width:8px;height:8px;border-radius:50%;background:var(--muted)}
+  .dot.ok{background:var(--ok)} .dot.err{background:var(--err)} .dot.busy{background:var(--warn);animation:pulse 1s infinite}
+  @keyframes pulse{50%{opacity:.3}}
+
+  main{flex:1;overflow:auto;padding:18px 20px 30px;display:flex;flex-direction:column;gap:16px;max-width:1100px;width:100%;margin:0 auto}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:16px}
+  .row{display:flex;gap:10px;align-items:center}
+  .urlrow input{flex:1;font-size:15px;padding:11px 14px}
+  .qualities{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}
+  .q{padding:6px 12px;border-radius:99px;font-size:13px}
+  .q.sel{background:rgba(225,29,72,.15);border-color:var(--accent);color:#fff}
+  .q .a{color:var(--muted);font-size:11px;margin-inline-start:4px}
+  .actions{display:flex;gap:8px;margin-top:14px;justify-content:flex-end}
+  .preview{display:none;margin-top:14px;gap:12px;align-items:center;background:var(--panel2);border-radius:10px;padding:10px}
+  .preview.show{display:flex}
+  .preview img{width:120px;height:68px;object-fit:cover;border-radius:7px;background:#000;flex:none}
+  .preview .t{font-weight:600}
+  .muted{color:var(--muted);font-size:12.5px}
+  .err-text{color:var(--err);font-size:12.5px}
+
+  .qhead{display:flex;align-items:center;gap:10px;margin-bottom:4px}
+  .qhead h2{font-size:15px;margin:0}
+  .count{background:var(--panel2);border-radius:99px;padding:1px 9px;font-size:12px;color:var(--muted)}
+  .list{display:flex;flex-direction:column;gap:10px}
+  .job{display:grid;grid-template-columns:128px 1fr auto;gap:14px;align-items:center;background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:10px}
+  .job .thumb{width:128px;height:72px;border-radius:8px;background:#000 center/cover no-repeat;display:block}
+  .job .title{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
+  .job .meta{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center;margin-top:3px}
+  .job .info{min-width:0}
+  .badge{font-size:11.5px;border-radius:6px;padding:1px 8px;font-weight:600;background:var(--panel2);color:var(--muted)}
+  .b-Ready{color:var(--info);background:rgba(56,189,248,.12)}
+  .b-Queued,.b-Fetching{color:var(--warn);background:rgba(245,158,11,.12)}
+  .b-Downloading,.b-Processing{color:#fff;background:rgba(225,29,72,.25)}
+  .b-Completed{color:var(--ok);background:rgba(16,185,129,.12)}
+  .b-Failed{color:var(--err);background:rgba(239,68,68,.12)}
+  .b-Cancelled{color:var(--muted)}
+  .bar{height:6px;background:var(--bg);border-radius:9px;overflow:hidden;margin-top:8px}
+  .bar>i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--accent),#fb7185);border-radius:9px;transition:width .3s}
+  .bar.done>i{background:var(--ok)}
+  .bar.indet>i{width:30%!important;animation:indet 1.2s infinite ease-in-out}
+  @keyframes indet{0%{margin-inline-start:-30%}100%{margin-inline-start:100%}}
+  .stats{display:flex;gap:14px;font-size:12px;color:var(--muted);margin-top:4px;direction:ltr;justify-content:flex-end}
+  .jobbtns{display:flex;gap:6px;align-items:center}
+  .jobbtns select{width:auto;padding:5px 8px;font-size:12.5px}
+  .empty{text-align:center;color:var(--muted);padding:40px 10px;border:1px dashed var(--line);border-radius:var(--r)}
+  .hint{font-size:12px;color:var(--muted);margin-top:8px}
+  kbd{background:var(--panel2);border:1px solid var(--line);border-radius:5px;padding:0 5px;font-size:11px}
+
+  /* settings drawer */
+  .overlay{position:fixed;inset:0;background:rgba(0,0,0,.5);display:none;z-index:20}
+  .overlay.show{display:block}
+  .drawer{position:fixed;top:0;bottom:0;inset-inline-start:0;width:min(470px,100%);background:var(--panel);border-inline-end:1px solid var(--line);z-index:21;transform:translateX(100%);transition:transform .2s;display:flex;flex-direction:column}
+  .drawer.show{transform:none}
+  .drawer .dh{display:flex;align-items:center;padding:14px 18px;border-bottom:1px solid var(--line)}
+  .drawer .dh h2{margin:0;font-size:16px}
+  .drawer .db{flex:1;overflow:auto;padding:16px 18px;display:flex;flex-direction:column;gap:16px}
+  .drawer .df{padding:12px 18px;border-top:1px solid var(--line);display:flex;gap:8px;justify-content:flex-end}
+  .field label{display:block;font-weight:600;margin-bottom:6px;font-size:13px}
+  .field .sub{font-size:12px;color:var(--muted);margin-top:4px}
+  .field label.switch{display:flex;align-items:center;gap:10px;cursor:pointer;margin:0}
+  .switch input{display:none}
+  .switch .tr{width:38px;height:22px;border-radius:99px;background:var(--line);position:relative;transition:.15s;flex:none}
+  .switch .tr:after{content:"";position:absolute;top:3px;inset-inline-start:3px;width:16px;height:16px;border-radius:50%;background:#fff;transition:.15s}
+  .switch input:checked+.tr{background:var(--accent)}
+  .switch input:checked+.tr:after{inset-inline-start:19px}
+  .ytbox{background:var(--panel2);border-radius:10px;padding:12px;display:flex;gap:10px;align-items:center}
+
+  .toasts{position:fixed;bottom:16px;inset-inline-end:16px;display:flex;flex-direction:column;gap:8px;z-index:30;max-width:420px}
+  .toast{background:#232834;border:1px solid var(--line);border-inline-start:4px solid var(--info);border-radius:9px;padding:10px 14px;box-shadow:0 6px 24px rgba(0,0,0,.4);animation:tin .2s}
+  .toast.ok{border-inline-start-color:var(--ok)} .toast.err{border-inline-start-color:var(--err)} .toast.warn{border-inline-start-color:var(--warn)}
+  @keyframes tin{from{opacity:0;transform:translateY(8px)}}
+  .offline{display:none;background:var(--err);color:#fff;text-align:center;padding:6px;font-size:13px}
+  .offline.show{display:block}
+  @media (max-width:700px){.job{grid-template-columns:1fr}.job .thumb{width:100%;height:auto;aspect-ratio:16/9}}
+</style>
+</head>
+<body>
+<div class="offline" id="offline">انقطع الاتصال بالبرنامج — جاري إعادة المحاولة…</div>
+<header>
+  <div class="logo"></div>
+  <h1>منزّل يوتيوب</h1>
+  <span class="pill" id="ytPill" title=""><span class="dot busy" id="ytDot"></span><span id="ytText">جاري فحص yt-dlp…</span></span>
+  <div class="spacer"></div>
+  <button class="ghost" id="btnSettings">⚙ الإعدادات</button>
+</header>
+
+<main>
+  <section class="card">
+    <div class="row urlrow">
+      <input type="text" id="url" class="ltr" placeholder="https://www.youtube.com/watch?v=…" autocomplete="off" spellcheck="false">
+      <button id="btnPaste" title="لصق من الحافظة">📋 لصق</button>
+    </div>
+    <div class="preview" id="preview">
+      <img id="pvImg" alt="" onerror="this.style.opacity=0" onload="this.style.opacity=1">
+      <div style="min-width:0">
+        <div class="t" id="pvTitle"></div>
+        <div class="muted" id="pvSub"></div>
+      </div>
+    </div>
+    <div class="qualities" id="qualities"></div>
+    <div class="actions">
+      <button id="btnQueue">＋ أضف للقائمة</button>
+      <button class="primary" id="btnDownload">⬇ تنزيل الآن</button>
+    </div>
+    <div class="hint">انسخ أي رابط يوتيوب وبينضاف للقائمة لحاله (إذا مفعّلة مراقبة الحافظة). <kbd>Enter</kbd> = تنزيل الآن</div>
+  </section>
+
+  <section>
+    <div class="qhead">
+      <h2>قائمة التنزيلات</h2><span class="count" id="count">0</span>
+      <div class="spacer"></div>
+      <button class="ghost" id="btnClear">🧹 امسح المكتملة</button>
+      <button id="btnStartAll">▶ ابدأ الكل</button>
+    </div>
+    <div class="list" id="list"></div>
+  </section>
+</main>
+
+<div class="overlay" id="overlay"></div>
+<aside class="drawer" id="drawer">
+  <div class="dh"><h2>الإعدادات</h2><div class="spacer"></div><button class="ghost icon" id="btnClose">✕</button></div>
+  <div class="db">
+    <div class="field">
+      <label>الجودة الافتراضية</label>
+      <select id="sQuality"></select>
+    </div>
+    <div class="field">
+      <label>مجلد الفيديو</label>
+      <div class="row"><input type="text" id="sVideo" class="ltr"><button id="pickVideo">📁</button></div>
+    </div>
+    <div class="field">
+      <label>مجلد الصوت</label>
+      <div class="row"><input type="text" id="sAudio" class="ltr"><button id="pickAudio">📁</button></div>
+    </div>
+    <div class="field">
+      <label>الكوكيز (لفيديوهات تحتاج تسجيل دخول)</label>
+      <select id="sCookie"></select>
+      <div class="sub" id="sCookieDesc"></div>
+    </div>
+    <div class="field">
+      <label>مسار ملف/بروفايل الكوكيز (اختياري)</label>
+      <input type="text" id="sCookiePath" class="ltr" placeholder="cookies.txt أو مجلد البروفايل">
+    </div>
+    <div class="field">
+      <label class="switch"><input type="checkbox" id="sClip"><span class="tr"></span> مراقبة الحافظة وإضافة الروابط تلقائياً</label>
+    </div>
+    <div class="field">
+      <label>مسار yt-dlp</label>
+      <input type="text" id="sYt" class="ltr" placeholder="yt-dlp">
+    </div>
+    <div class="ytbox">
+      <span class="dot" id="ytDot2"></span>
+      <div style="flex:1"><div id="ytText2">—</div><div class="muted ltr" id="ytPath2"></div></div>
+      <button id="btnUpdate">⟳ تحديث yt-dlp</button>
+    </div>
+  </div>
+  <div class="df">
+    <button class="ghost" id="btnCancelSet">إلغاء</button>
+    <button class="primary" id="btnSave">حفظ</button>
+  </div>
+</aside>
+
+<div class="toasts" id="toasts"></div>
+
+<script>
+const TOKEN = new URLSearchParams(location.search).get('t') || '';
+const $ = id => document.getElementById(id);
+const AR_Q = {best:'أفضل جودة',"1080p":'1080p','720p':'720p','480p':'480p',mp3:'صوت MP3',m4a:'صوت M4A'};
+const AR_S = {'Ready':'جاهز','Queued':'بالانتظار','Fetching Info':'جلب المعلومات','Downloading':'يتنزّل','Processing':'معالجة','Completed':'اكتمل','Failed':'فشل','Cancelled':'ملغى'};
+const BADGE = s => 'b-' + (s||'').split(' ')[0];
+let S = {config:{}, presets:[], cookies:[], jobs:[], ytdlp:{}};
+let selQuality = null;
+
+async function api(path, body){
+  const opt = {headers:{'X-Token':TOKEN}};
+  if (body !== undefined){ opt.method='POST'; opt.headers['Content-Type']='application/json'; opt.body=JSON.stringify(body); }
+  const r = await fetch(path, opt);
+  if (!r.ok) throw new Error(r.status + ' ' + r.statusText);
+  return r.json();
+}
+function toast(msg, level='info'){
+  const el = document.createElement('div');
+  el.className = 'toast ' + level; el.textContent = msg;
+  $('toasts').appendChild(el);
+  setTimeout(()=>{el.style.opacity='0';el.style.transition='opacity .3s';setTimeout(()=>el.remove(),300)}, 4200);
+}
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function videoId(u){
+  const m = String(u).match(/(?:v=|youtu\.be\/|shorts\/|live\/)([\w-]{6,})/);
+  return m ? m[1] : '';
+}
+const thumb = u => { const id = videoId(u); return id ? `https://i.ytimg.com/vi/${id}/mqdefault.jpg` : ''; };
+const isYT = u => /^https?:\/\/(www\.|m\.|music\.)?(youtube\.com\/(watch\?.*v=[\w-]+|shorts\/[\w-]+|playlist\?.*list=[\w-]+|live\/[\w-]+)|youtu\.be\/[\w-]+)/i.test(String(u).trim());
+const qLabel = id => AR_Q[id] || id;
+
+/* ---------- quality chips ---------- */
+function renderQualities(){
+  const box = $('qualities'); box.innerHTML='';
+  S.presets.forEach(p=>{
+    const b = document.createElement('button');
+    b.className = 'q' + (p.id===selQuality ? ' sel':'');
+    b.innerHTML = (p.isAudio?'🎵 ':'🎬 ') + esc(qLabel(p.id));
+    b.title = p.name + ' — ' + p.description;
+    b.onclick = ()=>{ selQuality=p.id; renderQualities(); };
+    box.appendChild(b);
+  });
+}
+
+/* ---------- queue ---------- */
+function renderJobs(){
+  const list = $('list');
+  $('count').textContent = S.jobs.length;
+  if (!S.jobs.length){ list.innerHTML = '<div class="empty">القائمة فاضية — الصق رابط فوق وابدأ 👆</div>'; return; }
+  const active = new Set(['Queued','Fetching Info','Downloading','Processing']);
+  list.innerHTML = S.jobs.map(j=>{
+    const editable = ['Ready','Failed','Cancelled'].includes(j.status);
+    const running = active.has(j.status);
+    const pct = Math.max(0, Math.min(100, j.percent||0));
+    const barCls = j.status==='Completed' ? 'done' : ((j.status==='Fetching Info'||j.status==='Queued'||j.status==='Processing') ? 'indet' : '');
+    const showBar = running || j.status==='Completed';
+    const title = (j.title && j.title!==j.url) ? j.title : j.url;
+    const sub = [j.channel, j.duration].filter(Boolean).map(esc).join(' · ');
+    const qSel = editable
+      ? `<select data-act="quality" data-id="${j.id}">${S.presets.map(p=>`<option value="${p.id}" ${p.id===j.quality?'selected':''}>${esc(qLabel(p.id))}</option>`).join('')}</select>`
+      : `<span class="badge">${esc(qLabel(j.quality))}</span>`;
+    let btns = '';
+    if (editable) btns += `<button class="primary icon" data-act="start" data-id="${j.id}" title="${j.status==='Ready'?'ابدأ':'أعد المحاولة'}">${j.status==='Ready'?'▶':'⟳'}</button>`;
+    if (running) btns += `<button class="icon" data-act="cancel" data-id="${j.id}" title="إلغاء">■</button>`;
+    btns += `<button class="icon" data-act="open" data-id="${j.id}" title="افتح المجلد">📁</button>`;
+    btns += `<button class="ghost icon" data-act="remove" data-id="${j.id}" title="احذف من القائمة">✕</button>`;
+    const stats = running && j.status==='Downloading'
+      ? `<div class="stats"><span>${pct.toFixed(1)}%</span>${j.size?`<span>${esc(j.size)}</span>`:''}${j.speed?`<span>${esc(j.speed)}</span>`:''}${j.eta?`<span>ETA ${esc(j.eta)}</span>`:''}</div>` : '';
+    const img = thumb(j.url);
+    return `<div class="job">
+      <div class="thumb" ${img?`style="background-image:url('${img}')"`:''}></div>
+      <div class="info">
+        <div class="title" title="${esc(title)}" ${title===j.url?'dir="ltr" style="text-align:right"':''}>${esc(title)}</div>
+        <div class="meta"><span class="badge ${BADGE(j.status)}">${esc(AR_S[j.status]||j.status)}</span>${sub?`<span class="muted">${sub}</span>`:''}</div>
+        ${j.error && j.status==='Failed' ? `<div class="err-text" dir="ltr" style="text-align:right">${esc(j.error)}</div>`:''}
+        ${showBar?`<div class="bar ${barCls}"><i style="width:${j.status==='Completed'?100:pct}%"></i></div>`:''}
+        ${stats}
+      </div>
+      <div class="jobbtns">${qSel}${btns}</div>
+    </div>`;
+  }).join('');
+}
+$('list').addEventListener('click', async e=>{
+  const b = e.target.closest('button[data-act]'); if(!b) return;
+  try{ await api(`/api/jobs/${b.dataset.id}/${b.dataset.act}`, {}); }catch(err){ toast('خطأ: '+err.message,'err'); }
+});
+$('list').addEventListener('change', async e=>{
+  const s = e.target.closest('select[data-act="quality"]'); if(!s) return;
+  try{ await api(`/api/jobs/${s.dataset.id}/quality`, {quality:s.value}); }catch(err){ toast('خطأ: '+err.message,'err'); }
+});
+
+/* ---------- yt-dlp status ---------- */
+function renderYt(){
+  const y = S.ytdlp || {};
+  let cls='busy', txt='جاري فحص/تحديث yt-dlp…';
+  if (!y.checking){
+    if (y.ready){ cls='ok'; txt = 'yt-dlp ' + (y.version||'جاهز'); }
+    else { cls='err'; txt = 'yt-dlp غير جاهز'; }
+  }
+  for (const [d,t] of [['ytDot','ytText'],['ytDot2','ytText2']]){ $(d).className='dot '+cls; $(t).textContent=txt; }
+  $('ytPill').title = y.error || y.path || '';
+  $('ytPath2').textContent = y.error || y.path || S.config.yt_dlp_path || '';
+  $('btnUpdate').disabled = !!y.checking;
+}
+
+/* ---------- URL input + preview ---------- */
+let metaTimer=null, metaFor='';
+function onUrlChange(){
+  const u = $('url').value.trim();
+  clearTimeout(metaTimer);
+  if (!isYT(u)){ $('preview').classList.remove('show'); metaFor=''; return; }
+  if (u===metaFor) return;
+  metaFor = u;
+  $('pvImg').src = thumb(u) || '';
+  $('pvTitle').textContent = 'جاري جلب معلومات الفيديو…';
+  $('pvSub').textContent = '';
+  $('preview').classList.add('show');
+  metaTimer = setTimeout(async ()=>{
+    try{
+      const m = await api('/api/meta?url='+encodeURIComponent(u));
+      if (metaFor!==u) return;
+      if (m.error && !m.title){ $('pvTitle').textContent='ما قدرت أجيب المعلومات (بس التنزيل ممكن يشتغل)'; $('pvSub').textContent=''; return; }
+      $('pvTitle').textContent = m.title;
+      $('pvSub').textContent = [m.channel, m.duration].filter(Boolean).join(' · ');
+    }catch(e){}
+  }, 350);
+}
+$('url').addEventListener('input', onUrlChange);
+$('url').addEventListener('keydown', e=>{ if(e.key==='Enter') add(true); });
+$('btnPaste').onclick = async ()=>{
+  let text = '';
+  try{ const r = await api('/api/clipboard'); text = r.url || r.raw || ''; }catch(e){}
+  if (!text){ try{ text = await navigator.clipboard.readText(); }catch(e){} }
+  if (!text){ toast('الحافظة فاضية','warn'); return; }
+  $('url').value = text.trim(); onUrlChange();
+  if (!isYT(text)) toast('اللي بالحافظة مش رابط يوتيوب','warn');
+};
+async function add(start){
+  const u = $('url').value.trim();
+  if (!u){ toast('الصق رابط يوتيوب أول','warn'); $('url').focus(); return; }
+  if (!isYT(u)){ toast('الرابط مش رابط يوتيوب صالح','err'); return; }
+  try{
+    const r = await api('/api/add', {url:u, quality:selQuality, start});
+    if (r.error){ toast(r.error,'err'); return; }
+    toast(start ? 'بدأ التنزيل ⬇' : (r.added ? 'انضاف للقائمة' : 'الرابط موجود بالقائمة — تحدّثت الجودة'), 'ok');
+    $('url').value=''; onUrlChange();
+  }catch(e){ toast('خطأ: '+e.message,'err'); }
+}
+$('btnDownload').onclick = ()=>add(true);
+$('btnQueue').onclick = ()=>add(false);
+$('btnStartAll').onclick = async ()=>{
+  const r = await api('/api/start-all', {});
+  toast(r.started ? `بدأ تنزيل ${r.started}` : 'ما في عناصر جاهزة بالقائمة', r.started?'ok':'warn');
+};
+$('btnClear').onclick = ()=>api('/api/clear-done', {});
+
+/* ---------- settings ---------- */
+function fillSettings(){
+  const c = S.config;
+  $('sQuality').innerHTML = S.presets.map(p=>`<option value="${p.id}">${esc(qLabel(p.id))} — ${esc(p.name)}</option>`).join('');
+  $('sQuality').value = c.default_quality;
+  $('sCookie').innerHTML = S.cookies.map(o=>`<option value="${o.id}">${esc(o.name)}</option>`).join('');
+  $('sCookie').value = c.cookie_source || 'none';
+  $('sVideo').value = c.video_download_dir || '';
+  $('sAudio').value = c.audio_download_dir || '';
+  $('sCookiePath').value = c.cookie_path || '';
+  $('sClip').checked = !!c.auto_clipboard;
+  $('sYt').value = c.yt_dlp_path || '';
+  cookieDesc();
+}
+function cookieDesc(){ const o = S.cookies.find(o=>o.id===$('sCookie').value); $('sCookieDesc').textContent = o ? o.description : ''; }
+$('sCookie').onchange = cookieDesc;
+function openSettings(){ fillSettings(); renderYt(); $('overlay').classList.add('show'); $('drawer').classList.add('show'); }
+function closeSettings(){ $('overlay').classList.remove('show'); $('drawer').classList.remove('show'); }
+$('btnSettings').onclick = openSettings;
+$('btnClose').onclick = closeSettings; $('btnCancelSet').onclick = closeSettings; $('overlay').onclick = closeSettings;
+document.addEventListener('keydown', e=>{ if(e.key==='Escape') closeSettings(); });
+$('btnSave').onclick = async ()=>{
+  const body = {
+    default_quality:$('sQuality').value, video_download_dir:$('sVideo').value, audio_download_dir:$('sAudio').value,
+    cookie_source:$('sCookie').value, cookie_path:$('sCookiePath').value, auto_clipboard:$('sClip').checked, yt_dlp_path:$('sYt').value
+  };
+  try{
+    const r = await api('/api/settings', body);
+    if (r.error){ toast('ما انحفظت: '+r.error,'err'); return; }
+    S.config = r.config; selQuality = S.config.default_quality; renderQualities();
+    toast('تم حفظ الإعدادات ✓','ok');
+    if (r.warning) toast('تنبيه الكوكيز: '+r.warning,'warn');
+    closeSettings();
+  }catch(e){ toast('خطأ: '+e.message,'err'); }
+};
+async function pick(inputId){
+  try{
+    const r = await api('/api/pick-folder', {start:$(inputId).value});
+    if (r.path) $(inputId).value = r.path;
+    else if (r.error) toast(r.error,'warn');
+  }catch(e){ toast('خطأ: '+e.message,'err'); }
+}
+$('pickVideo').onclick = ()=>pick('sVideo');
+$('pickAudio').onclick = ()=>pick('sAudio');
+$('btnUpdate').onclick = async ()=>{ S.ytdlp.checking=true; renderYt(); await api('/api/ytdlp-update', {}); };
+
+/* ---------- live events ---------- */
+function connect(){
+  const es = new EventSource('/api/events?t='+encodeURIComponent(TOKEN));
+  es.onopen = ()=>{ $('offline').classList.remove('show'); refresh(); };
+  es.onerror = ()=>{ $('offline').classList.add('show'); };
+  es.onmessage = ev=>{
+    let m; try{ m = JSON.parse(ev.data); }catch(e){ return; }
+    if (m.type==='jobs'){ S.jobs = m.jobs||[]; renderJobs(); }
+    else if (m.type==='ytdlp'){ S.ytdlp = m.ytdlp; renderYt(); }
+    else if (m.type==='config'){ S.config = m.config; }
+    else if (m.type==='toast'){ toast(m.toast, m.level); }
+  };
+}
+async function refresh(){
+  const st = await api('/api/state');
+  const first = !S.presets.length;
+  S = st; S.jobs = st.jobs||[];
+  if (first || !selQuality) selQuality = S.config.default_quality;
+  renderQualities(); renderJobs(); renderYt();
+}
+refresh().then(connect).catch(e=>{ toast('ما قدرت أتصل بالبرنامج: '+e.message,'err'); connect(); });
+$('url').focus();
+</script>
+</body>
+</html>
