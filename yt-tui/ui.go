@@ -32,9 +32,13 @@ type settingsFocus int
 
 const (
 	settingsFocusQuality settingsFocus = iota
-	settingsFocusSaveDir
+	settingsFocusVideoDir
+	settingsFocusAudioDir
+	settingsFocusCookieSource
+	settingsFocusCookiePath
 	settingsFocusClipboard
 	settingsFocusYtDlpPath
+	settingsFocusCount
 )
 
 type clipboardTickMsg time.Time
@@ -46,20 +50,23 @@ func clipboardPollCmd() tea.Cmd {
 }
 
 type model struct {
-	cfg           Config
-	tab           activeTab
-	dlFocus       downloadFocus
-	setFocus      settingsFocus
-	urlInput      textinput.Model
-	dirInput      textinput.Model
-	ytdlpInput    textinput.Model
-	qualityCursor int
-	setQualCursor int
-	queueCursor   int
-	jobs          []*DownloadJob
-	nextJobID     int
-	hub           *ProgressHub
-	progBar       progress.Model
+	cfg             Config
+	tab             activeTab
+	dlFocus         downloadFocus
+	setFocus        settingsFocus
+	urlInput        textinput.Model
+	videoDirInput   textinput.Model
+	audioDirInput   textinput.Model
+	cookiePathInput textinput.Model
+	ytdlpInput      textinput.Model
+	qualityCursor   int
+	setQualCursor   int
+	setCookieCursor int
+	queueCursor     int
+	jobs            []*DownloadJob
+	nextJobID       int
+	hub             *ProgressHub
+	progBar         progress.Model
 
 	lastClipURL   string
 	clipBannerMsg string
@@ -90,11 +97,23 @@ func initialModel() model {
 	urlIn.CharLimit = 512
 	urlIn.Width = 68
 
-	dirIn := textinput.New()
-	dirIn.Placeholder = "C:\\Users\\...\\Downloads"
-	dirIn.SetValue(cfg.DownloadDir)
-	dirIn.CharLimit = 512
-	dirIn.Width = 60
+	videoDirIn := textinput.New()
+	videoDirIn.Placeholder = "C:\\Users\\...\\Downloads\\video"
+	videoDirIn.SetValue(cfg.VideoDownloadDir)
+	videoDirIn.CharLimit = 512
+	videoDirIn.Width = 60
+
+	audioDirIn := textinput.New()
+	audioDirIn.Placeholder = "C:\\Users\\...\\Downloads\\audio"
+	audioDirIn.SetValue(cfg.AudioDownloadDir)
+	audioDirIn.CharLimit = 512
+	audioDirIn.Width = 60
+
+	cookiePathIn := textinput.New()
+	cookiePathIn.Placeholder = "Optional: custom profile folder or path to cookies.txt"
+	cookiePathIn.SetValue(cfg.CookiePath)
+	cookiePathIn.CharLimit = 512
+	cookiePathIn.Width = 60
 
 	ytdlpIn := textinput.New()
 	ytdlpIn.Placeholder = "yt-dlp (or full path to yt-dlp.exe)"
@@ -110,40 +129,64 @@ func initialModel() model {
 		}
 	}
 
+	cookieIdx := GetCookieOptionIndex(cfg.CookieSource)
+
 	prog := progress.New(progress.WithDefaultGradient())
 	prog.Width = 40
 
 	_, hasLocal := CheckYtDlpInstalled(cfg.YtDlpPath)
 
+	savedJobs := LoadQueue(cfg)
+	nextID := 1
+	for _, j := range savedJobs {
+		if j.ID >= nextID {
+			nextID = j.ID + 1
+		}
+	}
+
 	m := model{
-		cfg:           cfg,
-		tab:           tabDownload,
-		dlFocus:       focusURL,
-		urlInput:      urlIn,
-		dirInput:      dirIn,
-		ytdlpInput:    ytdlpIn,
-		qualityCursor: qIdx,
-		setQualCursor: qIdx,
-		nextJobID:     1,
-		hub:           NewProgressHub(),
-		progBar:       prog,
-		ytdlpChecking: true,
-		ytdlpReady:    hasLocal,
-		width:         96,
-		height:        30,
+		cfg:             cfg,
+		tab:             tabDownload,
+		dlFocus:         focusURL,
+		urlInput:        urlIn,
+		videoDirInput:   videoDirIn,
+		audioDirInput:   audioDirIn,
+		cookiePathInput: cookiePathIn,
+		ytdlpInput:      ytdlpIn,
+		qualityCursor:   qIdx,
+		setQualCursor:   qIdx,
+		setCookieCursor: cookieIdx,
+		jobs:            savedJobs,
+		nextJobID:       nextID,
+		hub:             NewProgressHub(),
+		progBar:         prog,
+		ytdlpChecking:   true,
+		ytdlpReady:      hasLocal,
+		width:           96,
+		height:          30,
+	}
+
+	if len(savedJobs) > 0 {
+		m.statusToast = fmt.Sprintf("Restored %d unfinished link(s) from previous session", len(savedJobs))
 	}
 
 	// Check clipboard on startup
-	if clipURL, ok := ReadClipboardYouTubeURL(); ok {
-		m.lastClipURL = clipURL
-		m.urlInput.SetValue(clipURL)
-		m.clipBannerMsg = "Auto-added YouTube URL from clipboard to queue!"
-		m.metaLoading = true
-		m.metaURL = clipURL
-		m.addPendingJob(clipURL)
+	if cfg.AutoClipboard {
+		if clipURL, ok := ReadClipboardYouTubeURL(); ok {
+			m.lastClipURL = clipURL
+			m.urlInput.SetValue(clipURL)
+			m.clipBannerMsg = "Auto-added YouTube URL from clipboard to queue!"
+			m.metaLoading = true
+			m.metaURL = clipURL
+			m.addPendingJob(clipURL)
+		}
 	}
 
 	return m
+}
+
+func (m *model) saveQueue() {
+	_ = SaveQueue(m.jobs)
 }
 
 func (m model) Init() tea.Cmd {
@@ -154,7 +197,7 @@ func (m model) Init() tea.Cmd {
 		EnsureAndUpdateYtDlpCmd(m.cfg.YtDlpPath, false),
 	}
 	if m.metaLoading && m.metaURL != "" && m.ytdlpReady {
-		cmds = append(cmds, FetchMetadataCmd(m.cfg.YtDlpPath, m.metaURL))
+		cmds = append(cmds, FetchMetadataCmd(m.cfg, m.metaURL))
 	}
 	return tea.Batch(cmds...)
 }
@@ -182,13 +225,14 @@ func (m *model) addPendingJob(url string) *DownloadJob {
 		URL:       url,
 		Title:     title,
 		Quality:   preset,
-		SaveDir:   m.cfg.DownloadDir,
+		SaveDir:   m.cfg.DownloadDirForPreset(preset),
 		Status:    StatusPending,
 		CreatedAt: time.Now(),
 	}
 	m.nextJobID++
 	m.jobs = append([]*DownloadJob{job}, m.jobs...)
 	m.queueCursor = 0
+	m.saveQueue()
 	return job
 }
 
@@ -204,8 +248,9 @@ func (m *model) startJob(job *DownloadJob) {
 	job.Status = StatusQueued
 	job.Percent = 0
 	job.ErrorMsg = ""
-	job.SaveDir = m.cfg.DownloadDir
-	StartDownloadWorker(ctx, m.hub, m.cfg.YtDlpPath, job)
+	job.SaveDir = m.cfg.DownloadDirForPreset(job.Quality)
+	m.saveQueue()
+	StartDownloadWorker(ctx, m.hub, m.cfg, job)
 }
 
 func (m *model) startAllPendingJobs() int {
@@ -236,8 +281,9 @@ func (m *model) enqueueDownload(url string, startNow bool) tea.Cmd {
 	for i, j := range m.jobs {
 		if j.URL == url && j.Status == StatusPending {
 			j.Quality = QualityPresets[m.qualityCursor]
-			j.SaveDir = m.cfg.DownloadDir
+			j.SaveDir = m.cfg.DownloadDirForPreset(j.Quality)
 			m.queueCursor = i
+			m.saveQueue()
 			if startNow {
 				m.startJob(j)
 				m.statusToast = fmt.Sprintf("Started download #%d (%s)", j.ID, j.Quality.Name)
@@ -276,7 +322,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			inputW = 85
 		}
 		m.urlInput.Width = inputW
-		m.dirInput.Width = inputW - 6
+		m.videoDirInput.Width = inputW - 6
+		m.audioDirInput.Width = inputW - 6
+		m.cookiePathInput.Width = inputW - 6
 		m.ytdlpInput.Width = inputW - 6
 		return m, nil
 
@@ -298,7 +346,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.metaChannel = ""
 				m.metaDur = ""
 				m.metaErr = ""
-				cmds = append(cmds, FetchMetadataCmd(m.cfg.YtDlpPath, clipURL))
+				cmds = append(cmds, FetchMetadataCmd(m.cfg, clipURL))
 			}
 		}
 		cmds = append(cmds, clipboardPollCmd())
@@ -328,23 +376,28 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.metaURL != "" && m.metaTitle == "" {
 			m.metaLoading = true
 			m.metaErr = ""
-			fetchCmds = append(fetchCmds, FetchMetadataCmd(m.cfg.YtDlpPath, m.metaURL))
+			fetchCmds = append(fetchCmds, FetchMetadataCmd(m.cfg, m.metaURL))
 		}
 		for _, j := range m.jobs {
 			if j.Title == j.URL && j.URL != m.metaURL {
-				fetchCmds = append(fetchCmds, FetchMetadataCmd(m.cfg.YtDlpPath, j.URL))
+				fetchCmds = append(fetchCmds, FetchMetadataCmd(m.cfg, j.URL))
 			}
 		}
 		return m, tea.Batch(fetchCmds...)
 
 	case VideoMetadataMsg:
 		if msg.Err == nil && msg.Title != "" {
+			updated := false
 			for _, j := range m.jobs {
 				if j.URL == msg.URL {
 					j.Title = msg.Title
 					j.Duration = msg.Duration
 					j.Channel = msg.Channel
+					updated = true
 				}
+			}
+			if updated {
+				m.saveQueue()
 			}
 		}
 		if msg.URL == m.metaURL {
@@ -360,8 +413,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case JobProgressMsg:
+		shouldSave := false
 		for _, j := range m.jobs {
 			if j.ID == msg.JobID {
+				prevStatus := j.Status
+				prevTitle := j.Title
 				if msg.Title != "" {
 					j.Title = msg.Title
 				}
@@ -386,8 +442,14 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if msg.ErrorMsg != "" {
 					j.ErrorMsg = msg.ErrorMsg
 				}
+				if j.Status != prevStatus || j.Title != prevTitle {
+					shouldSave = true
+				}
 				break
 			}
+		}
+		if shouldSave {
+			m.saveQueue()
 		}
 		cmds = append(cmds, m.hub.ListenCmd())
 		return m, tea.Batch(cmds...)
@@ -395,6 +457,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyMsg:
 		switch msg.String() {
 		case "ctrl+c":
+			m.saveQueue()
 			for _, j := range m.jobs {
 				if j.CancelFunc != nil {
 					j.CancelFunc()
@@ -405,6 +468,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "q":
 			// Only quit with 'q' if not typing inside a focused text input
 			if !m.isTyping() {
+				m.saveQueue()
 				for _, j := range m.jobs {
 					if j.CancelFunc != nil {
 						j.CancelFunc()
@@ -439,12 +503,19 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						m.metaURL = raw
 						m.metaTitle = ""
 						m.metaErr = ""
-						cmds = append(cmds, FetchMetadataCmd(m.cfg.YtDlpPath, raw))
+						cmds = append(cmds, FetchMetadataCmd(m.cfg, raw))
 					}
-				} else if m.tab == tabSettings && m.setFocus == settingsFocusSaveDir {
-					m.dirInput.SetValue(raw)
-				} else if m.tab == tabSettings && m.setFocus == settingsFocusYtDlpPath {
-					m.ytdlpInput.SetValue(raw)
+				} else if m.tab == tabSettings {
+					switch m.setFocus {
+					case settingsFocusVideoDir:
+						m.videoDirInput.SetValue(raw)
+					case settingsFocusAudioDir:
+						m.audioDirInput.SetValue(raw)
+					case settingsFocusCookiePath:
+						m.cookiePathInput.SetValue(raw)
+					case settingsFocusYtDlpPath:
+						m.ytdlpInput.SetValue(raw)
+					}
 				}
 			}
 			return m, tea.Batch(cmds...)
@@ -466,7 +537,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.metaTitle = ""
 					m.metaErr = ""
 					m.statusToast = "Fetching video metadata..."
-					return m, FetchMetadataCmd(m.cfg.YtDlpPath, u)
+					return m, FetchMetadataCmd(m.cfg, u)
 				}
 				m.statusToast = "Enter a valid YouTube URL to fetch info."
 				return m, nil
@@ -486,42 +557,72 @@ func (m model) isTyping() bool {
 	if m.tab == tabDownload && m.dlFocus == focusURL {
 		return true
 	}
-	if m.tab == tabSettings && (m.setFocus == settingsFocusSaveDir || m.setFocus == settingsFocusYtDlpPath) {
+	if m.tab == tabSettings && (m.setFocus == settingsFocusVideoDir ||
+		m.setFocus == settingsFocusAudioDir ||
+		m.setFocus == settingsFocusCookiePath ||
+		m.setFocus == settingsFocusYtDlpPath) {
 		return true
 	}
 	return false
 }
 
+func (m *model) blurAllInputs() {
+	m.urlInput.Blur()
+	m.videoDirInput.Blur()
+	m.audioDirInput.Blur()
+	m.cookiePathInput.Blur()
+	m.ytdlpInput.Blur()
+}
+
+func (m *model) focusSettingsInput() {
+	m.blurAllInputs()
+	switch m.setFocus {
+	case settingsFocusVideoDir:
+		m.videoDirInput.Focus()
+	case settingsFocusAudioDir:
+		m.audioDirInput.Focus()
+	case settingsFocusCookiePath:
+		m.cookiePathInput.Focus()
+	case settingsFocusYtDlpPath:
+		m.ytdlpInput.Focus()
+	}
+}
+
 func (m *model) switchTab(t activeTab) {
 	m.tab = t
-	m.urlInput.Blur()
-	m.dirInput.Blur()
-	m.ytdlpInput.Blur()
+	m.blurAllInputs()
 	if t == tabDownload {
 		if m.dlFocus == focusURL {
 			m.urlInput.Focus()
 		}
 	} else {
-		if m.setFocus == settingsFocusSaveDir {
-			m.dirInput.Focus()
-		} else if m.setFocus == settingsFocusYtDlpPath {
-			m.ytdlpInput.Focus()
-		}
+		m.focusSettingsInput()
 	}
 }
 
 func (m *model) saveSettings() {
 	m.cfg.DefaultQuality = QualityPresets[m.setQualCursor].ID
-	dir := strings.TrimSpace(m.dirInput.Value())
-	if dir != "" {
-		m.cfg.DownloadDir = dir
+	if vDir := strings.TrimSpace(m.videoDirInput.Value()); vDir != "" {
+		m.cfg.VideoDownloadDir = vDir
 	}
-	ytPath := strings.TrimSpace(m.ytdlpInput.Value())
-	if ytPath != "" {
+	if aDir := strings.TrimSpace(m.audioDirInput.Value()); aDir != "" {
+		m.cfg.AudioDownloadDir = aDir
+	}
+	m.cfg.CookieSource = CookieOptions[m.setCookieCursor].ID
+	m.cfg.CookiePath = strings.TrimSpace(m.cookiePathInput.Value())
+	if ytPath := strings.TrimSpace(m.ytdlpInput.Value()); ytPath != "" {
 		m.cfg.YtDlpPath = ytPath
 	}
 	_ = SaveConfig(m.cfg)
 	m.qualityCursor = m.setQualCursor
+
+	// Update SaveDir for any pending/ready jobs to reflect the new folder settings
+	for _, j := range m.jobs {
+		if j.Status == StatusPending || j.Status == StatusFailed || j.Status == StatusCancelled {
+			j.SaveDir = m.cfg.DownloadDirForPreset(j.Quality)
+		}
+	}
+	m.saveQueue()
 	m.statusToast = "Settings saved as default!"
 }
 
@@ -617,6 +718,8 @@ func (m model) updateDownloadTab(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					curIdx = (curIdx + 1) % len(QualityPresets)
 				}
 				job.Quality = QualityPresets[curIdx]
+				job.SaveDir = m.cfg.DownloadDirForPreset(job.Quality)
+				m.saveQueue()
 				m.statusToast = fmt.Sprintf("Changed #%d quality to %s", job.ID, job.Quality.Name)
 			}
 			return m, nil
@@ -630,6 +733,7 @@ func (m model) updateDownloadTab(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					job.CancelFunc()
 				}
 				job.Status = StatusCancelled
+				m.saveQueue()
 				m.statusToast = fmt.Sprintf("Cancelled job #%d", job.ID)
 			} else {
 				// Remove from list
@@ -637,6 +741,7 @@ func (m model) updateDownloadTab(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				if m.queueCursor >= len(m.jobs) && m.queueCursor > 0 {
 					m.queueCursor--
 				}
+				m.saveQueue()
 				m.statusToast = "Removed job from list"
 			}
 			return m, nil
@@ -653,7 +758,7 @@ func (m model) updateDownloadTab(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.metaURL = clipURL
 				m.metaTitle = ""
 				m.metaErr = ""
-				return m, FetchMetadataCmd(m.cfg.YtDlpPath, clipURL)
+				return m, FetchMetadataCmd(m.cfg, clipURL)
 			}
 			m.statusToast = "No valid YouTube URL found in clipboard."
 			return m, nil
@@ -670,7 +775,7 @@ func (m model) updateDownloadTab(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.metaURL = newVal
 			m.metaTitle = ""
 			m.metaErr = ""
-			return m, tea.Batch(cmd, FetchMetadataCmd(m.cfg.YtDlpPath, newVal))
+			return m, tea.Batch(cmd, FetchMetadataCmd(m.cfg, newVal))
 		}
 		return m, cmd
 	}
@@ -682,17 +787,11 @@ func (m model) updateSettingsTab(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "tab", "shift+tab":
 		if msg.String() == "tab" {
-			m.setFocus = (m.setFocus + 1) % 4
+			m.setFocus = (m.setFocus + 1) % settingsFocusCount
 		} else {
-			m.setFocus = (m.setFocus + 3) % 4
+			m.setFocus = (m.setFocus + settingsFocusCount - 1) % settingsFocusCount
 		}
-		m.dirInput.Blur()
-		m.ytdlpInput.Blur()
-		if m.setFocus == settingsFocusSaveDir {
-			m.dirInput.Focus()
-		} else if m.setFocus == settingsFocusYtDlpPath {
-			m.ytdlpInput.Focus()
-		}
+		m.focusSettingsInput()
 		return m, nil
 
 	case "up", "k":
@@ -700,6 +799,10 @@ func (m model) updateSettingsTab(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if m.setQualCursor > 0 {
 				m.setQualCursor--
 			}
+			return m, nil
+		}
+		if m.setFocus == settingsFocusCookieSource {
+			m.setCookieCursor = (m.setCookieCursor + len(CookieOptions) - 1) % len(CookieOptions)
 			return m, nil
 		}
 
@@ -710,10 +813,30 @@ func (m model) updateSettingsTab(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
+		if m.setFocus == settingsFocusCookieSource {
+			m.setCookieCursor = (m.setCookieCursor + 1) % len(CookieOptions)
+			return m, nil
+		}
+
+	case "left", "h":
+		if m.setFocus == settingsFocusCookieSource {
+			m.setCookieCursor = (m.setCookieCursor + len(CookieOptions) - 1) % len(CookieOptions)
+			return m, nil
+		}
+
+	case "right", "l":
+		if m.setFocus == settingsFocusCookieSource {
+			m.setCookieCursor = (m.setCookieCursor + 1) % len(CookieOptions)
+			return m, nil
+		}
 
 	case " ", "enter":
 		if m.setFocus == settingsFocusClipboard && msg.String() == " " {
 			m.cfg.AutoClipboard = !m.cfg.AutoClipboard
+			return m, nil
+		}
+		if m.setFocus == settingsFocusCookieSource && msg.String() == " " {
+			m.setCookieCursor = (m.setCookieCursor + 1) % len(CookieOptions)
 			return m, nil
 		}
 		if msg.String() == "enter" {
@@ -723,12 +846,20 @@ func (m model) updateSettingsTab(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 
-	if m.setFocus == settingsFocusSaveDir {
+	switch m.setFocus {
+	case settingsFocusVideoDir:
 		var cmd tea.Cmd
-		m.dirInput, cmd = m.dirInput.Update(msg)
+		m.videoDirInput, cmd = m.videoDirInput.Update(msg)
 		return m, cmd
-	}
-	if m.setFocus == settingsFocusYtDlpPath {
+	case settingsFocusAudioDir:
+		var cmd tea.Cmd
+		m.audioDirInput, cmd = m.audioDirInput.Update(msg)
+		return m, cmd
+	case settingsFocusCookiePath:
+		var cmd tea.Cmd
+		m.cookiePathInput, cmd = m.cookiePathInput.Update(msg)
+		return m, cmd
+	case settingsFocusYtDlpPath:
 		var cmd tea.Cmd
 		m.ytdlpInput, cmd = m.ytdlpInput.Update(msg)
 		return m, cmd
@@ -856,7 +987,15 @@ func (m model) renderDownloadView(panelW int) string {
 	if m.cfg.AutoClipboard {
 		clipStatus = successStyle.Render("Auto-Clipboard: ON")
 	}
-	urlContent.WriteString(fmt.Sprintf("%s    %s\n", labelStyle.Render("1. YouTube Video URL"), clipStatus))
+	var cookieBadge string
+	if args, desc, err := BuildCookieArgs(m.cfg); err != nil {
+		cookieBadge = errStyle.Render("Cookies: ✖ " + err.Error())
+	} else if len(args) > 0 {
+		cookieBadge = successStyle.Render("Cookies: " + desc)
+	} else {
+		cookieBadge = subtleStyle.Render("Cookies: OFF")
+	}
+	urlContent.WriteString(fmt.Sprintf("%s    %s    %s\n", labelStyle.Render("1. YouTube Video URL"), clipStatus, cookieBadge))
 	urlContent.WriteString(m.urlInput.View() + "\n")
 
 	if m.clipBannerMsg != "" {
@@ -886,9 +1025,14 @@ func (m model) renderDownloadView(panelW int) string {
 	}
 
 	var qualContent strings.Builder
+	activePreset := QualityPresets[m.qualityCursor]
+	destKind := "Video"
+	if activePreset.IsAudio {
+		destKind = "Audio"
+	}
 	qualContent.WriteString(fmt.Sprintf("%s   %s\n",
 		labelStyle.Render("2. Quality Preset (↑/↓ to change, Enter to Download)"),
-		subtleStyle.Render("Save to: "+m.cfg.DownloadDir),
+		subtleStyle.Render(fmt.Sprintf("Save %s to: %s", destKind, m.cfg.DownloadDirForPreset(activePreset))),
 	))
 
 	for i, p := range QualityPresets {
@@ -974,41 +1118,110 @@ func (m model) renderDownloadView(panelW int) string {
 func (m model) renderSettingsView(panelW int) string {
 	var out strings.Builder
 
-	// 1. Default Quality
+	// 1. Default Quality (compact 2-column grid)
 	qBox := panelStyle.Copy().Width(panelW)
 	if m.setFocus == settingsFocusQuality {
 		qBox = focusedPanelStyle.Copy().Width(panelW)
 	}
 	var qc strings.Builder
 	qc.WriteString(labelStyle.Render("1. Default Video/Audio Quality (↑/↓ to select)") + "\n")
-	for i, p := range QualityPresets {
-		radio := "( )"
-		st := lipgloss.NewStyle().Foreground(lipgloss.Color("#CBD5E1"))
-		if i == m.setQualCursor {
-			radio = "(•)"
-			st = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#38BDF8"))
+	half := (len(QualityPresets) + 1) / 2
+	for row := 0; row < half; row++ {
+		leftIdx := row
+		rightIdx := row + half
+		renderItem := func(idx int) string {
+			p := QualityPresets[idx]
+			radio := "( )"
+			st := lipgloss.NewStyle().Foreground(lipgloss.Color("#CBD5E1"))
+			if idx == m.setQualCursor {
+				radio = "(•)"
+				st = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#38BDF8"))
+			}
+			return fmt.Sprintf("  %s %-32s", radio, st.Render(p.Name))
 		}
-		qc.WriteString(fmt.Sprintf("  %s %-34s %s\n", radio, st.Render(p.Name), subtleStyle.Render(p.Description)))
+		line := renderItem(leftIdx)
+		if rightIdx < len(QualityPresets) {
+			line += "  " + renderItem(rightIdx)
+		}
+		qc.WriteString(line + "\n")
 	}
 	out.WriteString(qBox.Render(strings.TrimSuffix(qc.String(), "\n")) + "\n")
 
-	// 2. Default Save Location
-	dirBox := panelStyle.Copy().Width(panelW)
-	if m.setFocus == settingsFocusSaveDir {
-		dirBox = focusedPanelStyle.Copy().Width(panelW)
+	// 2. Video Download Directory
+	vDirBox := panelStyle.Copy().Width(panelW)
+	if m.setFocus == settingsFocusVideoDir {
+		vDirBox = focusedPanelStyle.Copy().Width(panelW)
 	}
-	var dc strings.Builder
-	dc.WriteString(labelStyle.Render("2. Default Save Location (Folder Path)") + "\n")
-	dc.WriteString(m.dirInput.View() + "\n")
-	dirVal := strings.TrimSpace(m.dirInput.Value())
-	if info, err := os.Stat(dirVal); err == nil && info.IsDir() {
-		dc.WriteString(successStyle.Render("✓ Directory exists"))
+	var vdc strings.Builder
+	vdc.WriteString(labelStyle.Render("2. Video Download Folder") + "  ")
+	vDirVal := strings.TrimSpace(m.videoDirInput.Value())
+	if info, err := os.Stat(vDirVal); err == nil && info.IsDir() {
+		vdc.WriteString(successStyle.Render("✓ Exists"))
 	} else {
-		dc.WriteString(warnStyle.Render("ℹ Directory will be created automatically when downloading"))
+		vdc.WriteString(warnStyle.Render("ℹ Will be created automatically"))
 	}
-	out.WriteString(dirBox.Render(dc.String()) + "\n")
+	vdc.WriteString("\n" + m.videoDirInput.View())
+	out.WriteString(vDirBox.Render(vdc.String()) + "\n")
 
-	// 3. Clipboard Auto-Detection Toggle
+	// 3. Audio Download Directory
+	aDirBox := panelStyle.Copy().Width(panelW)
+	if m.setFocus == settingsFocusAudioDir {
+		aDirBox = focusedPanelStyle.Copy().Width(panelW)
+	}
+	var adc strings.Builder
+	adc.WriteString(labelStyle.Render("3. Audio Download Folder (MP3 / M4A)") + "  ")
+	aDirVal := strings.TrimSpace(m.audioDirInput.Value())
+	if info, err := os.Stat(aDirVal); err == nil && info.IsDir() {
+		adc.WriteString(successStyle.Render("✓ Exists"))
+	} else {
+		adc.WriteString(warnStyle.Render("ℹ Will be created automatically"))
+	}
+	adc.WriteString("\n" + m.audioDirInput.View())
+	out.WriteString(aDirBox.Render(adc.String()) + "\n")
+
+	// 4. Browser Cookies Source
+	cSrcBox := panelStyle.Copy().Width(panelW)
+	if m.setFocus == settingsFocusCookieSource {
+		cSrcBox = focusedPanelStyle.Copy().Width(panelW)
+	}
+	var csc strings.Builder
+	csc.WriteString(labelStyle.Render("4. Authentication Cookies (←/→ or ↑/↓ to switch)") + "\n")
+	var optBadges []string
+	for i, opt := range CookieOptions {
+		if i == m.setCookieCursor {
+			optBadges = append(optBadges, lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#0F172A")).Background(lipgloss.Color("#38BDF8")).Padding(0, 1).Render(opt.Name))
+		} else {
+			optBadges = append(optBadges, subtleStyle.Render(" "+opt.Name+" "))
+		}
+	}
+	csc.WriteString("  " + strings.Join(optBadges, " ") + "\n")
+	previewCfg := m.cfg
+	previewCfg.CookieSource = CookieOptions[m.setCookieCursor].ID
+	previewCfg.CookiePath = strings.TrimSpace(m.cookiePathInput.Value())
+	if args, desc, err := BuildCookieArgs(previewCfg); err != nil {
+		csc.WriteString("  " + errStyle.Render("✖ "+err.Error()))
+	} else if len(args) > 0 {
+		csc.WriteString("  " + successStyle.Render("✓ Active: "+desc) + subtleStyle.Render("  (If locked while browser is open, close browser or use cookies.txt)"))
+	} else {
+		csc.WriteString("  " + subtleStyle.Render("No cookies will be sent. Choose Zen Browser or another browser to bypass YouTube bot checks."))
+	}
+	out.WriteString(cSrcBox.Render(csc.String()) + "\n")
+
+	// 5. Custom Cookie / Profile Path
+	cPathBox := panelStyle.Copy().Width(panelW)
+	if m.setFocus == settingsFocusCookiePath {
+		cPathBox = focusedPanelStyle.Copy().Width(panelW)
+	}
+	var cpc strings.Builder
+	pathLabel := "5. Custom Cookie / Browser Profile Path (Optional — leave blank for auto-detect)"
+	if CookieOptions[m.setCookieCursor].ID == "file" {
+		pathLabel = "5. Path to cookies.txt File (Required for File mode)"
+	}
+	cpc.WriteString(labelStyle.Render(pathLabel) + "\n")
+	cpc.WriteString(m.cookiePathInput.View())
+	out.WriteString(cPathBox.Render(cpc.String()) + "\n")
+
+	// 6. Clipboard Auto-Detection Toggle
 	clipBox := panelStyle.Copy().Width(panelW)
 	if m.setFocus == settingsFocusClipboard {
 		clipBox = focusedPanelStyle.Copy().Width(panelW)
@@ -1017,34 +1230,34 @@ func (m model) renderSettingsView(panelW int) string {
 	if m.cfg.AutoClipboard {
 		chk = "[✓]"
 	}
-	clipStr := fmt.Sprintf("%s\n  %s Automatically read clipboard when a YouTube URL is copied (Press Space to toggle)",
-		labelStyle.Render("3. Clipboard Monitoring"),
+	clipStr := fmt.Sprintf("%s  %s Automatically read clipboard for YouTube URLs (Space to toggle)",
+		labelStyle.Render("6. Clipboard Monitoring:"),
 		successStyle.Render(chk),
 	)
 	out.WriteString(clipBox.Render(clipStr) + "\n")
 
-	// 4. yt-dlp Executable Path
+	// 7. yt-dlp Executable Path
 	ytBox := panelStyle.Copy().Width(panelW)
 	if m.setFocus == settingsFocusYtDlpPath {
 		ytBox = focusedPanelStyle.Copy().Width(panelW)
 	}
 	var yc strings.Builder
-	yc.WriteString(labelStyle.Render("4. yt-dlp Executable Path (Press Ctrl+U anytime to auto-download/update)") + "\n")
-	yc.WriteString(m.ytdlpInput.View() + "\n")
+	yc.WriteString(labelStyle.Render("7. yt-dlp Executable Path (Ctrl+U to update)") + "  ")
 	if m.ytdlpChecking {
-		yc.WriteString(warnStyle.Render("⟳ Downloading / updating yt-dlp in the background..."))
+		yc.WriteString(warnStyle.Render("⟳ Updating..."))
 	} else if resolved, ok := CheckYtDlpInstalled(strings.TrimSpace(m.ytdlpInput.Value())); ok {
 		verInfo := ""
 		if m.ytdlpVersion != "" {
-			verInfo = " (version " + m.ytdlpVersion + ")"
+			verInfo = " (" + m.ytdlpVersion + ")"
 		}
-		yc.WriteString(successStyle.Render("✓ Found: " + resolved + verInfo))
+		yc.WriteString(successStyle.Render("✓ " + resolved + verInfo))
 	} else {
-		yc.WriteString(errStyle.Render("✖ Not found. Press [Ctrl+U] to auto-download latest yt-dlp binary"))
+		yc.WriteString(errStyle.Render("✖ Not found (Ctrl+U to auto-download)"))
 	}
+	yc.WriteString("\n" + m.ytdlpInput.View())
 	out.WriteString(ytBox.Render(yc.String()) + "\n")
 
-	out.WriteString("\n  " + successStyle.Render("Press [Enter] or [Ctrl+S] to save settings and return to Download view."))
+	out.WriteString("  " + successStyle.Render("Press [Enter] or [Ctrl+S] to save settings and return to Download view."))
 	return out.String()
 }
 
